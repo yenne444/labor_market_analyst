@@ -2,7 +2,7 @@
 import os
 
 import requests
-from dotenv import load_dotenv
+from dotenv import load_dotenv, set_key
 
 load_dotenv()
 
@@ -16,6 +16,8 @@ ACCESS_TOKEN = os.getenv("HH_ACCESS_TOKEN")
 
 def get_access_token():
     """Получение токена приложения HeadHunter."""
+
+    global ACCESS_TOKEN
 
     if ACCESS_TOKEN:
         return ACCESS_TOKEN
@@ -38,16 +40,17 @@ def get_access_token():
 
     token = response.json()["access_token"]
 
-    # Сохраняем токен локально для повторного использования
-    from dotenv import set_key
-
+    # Сохраняем токен в файле .env
     set_key(".env", "HH_ACCESS_TOKEN", token)
+
+    # Сохраняем токен в памяти программы
+    ACCESS_TOKEN = token
 
     return token
 
 
-def get_vacancies(text="Data Analyst", per_page=10):
-    """Получение списка вакансий."""
+def get_vacancies(text="Data Analyst", per_page=10, page=0):
+    """Получение списка вакансий с поддержкой пагинации."""
 
     token = get_access_token()
 
@@ -60,7 +63,7 @@ def get_vacancies(text="Data Analyst", per_page=10):
         params={
             "text": text,
             "per_page": per_page,
-            "page": 0,
+            "page": page,
         },
         timeout=30,
     )
@@ -75,6 +78,8 @@ if __name__ == "__main__":
 
     print("Connection successful!")
     print(f"Total vacancies found: {data['found']}")
+    print(f"Total pages: {data['pages']}")
+    print(f"Current page: {data['page']}")
     print(f"Vacancies received: {len(data['items'])}")
 
     for index, vacancy in enumerate(data["items"], start=1):
