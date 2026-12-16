@@ -72,6 +72,23 @@ def get_vacancies(text="Data Analyst", per_page=10, page=0):
 
     return response.json()
 
+def get_vacancy_details(vacancy_id):
+    """Получение подробной информации о вакансии."""
+
+    token = get_access_token()
+
+    response = requests.get(
+        f"{BASE_URL}/vacancies/{vacancy_id}",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "User-Agent": USER_AGENT,
+        },
+        timeout=30,
+    )
+
+    response.raise_for_status()
+
+    return response.json()
 
 if __name__ == "__main__":
     data = get_vacancies()
