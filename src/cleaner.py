@@ -5,6 +5,7 @@ import sqlite3
 
 from pathlib import Path
 from html import unescape
+from contextlib import closing
 
 import pandas as pd
 
@@ -90,6 +91,28 @@ def normalize_skill(skill):
     return aliases.get(skill, skill)
 
 
+def extract_salary(vacancy):
+    """Извлечение зарплаты из актуального формата HH API."""
+
+    salary = (
+        vacancy.get("salary_range")
+        or vacancy.get("salary")
+        or {}
+    )
+
+    salary_mode = salary.get("mode") or {}
+    salary_frequency = salary.get("frequency") or {}
+
+    return {
+        "salary_from": salary.get("from"),
+        "salary_to": salary.get("to"),
+        "currency": salary.get("currency"),
+        "salary_gross": salary.get("gross"),
+        "salary_mode": salary_mode.get("id"),
+        "salary_frequency": salary_frequency.get("id"),
+    }
+
+
 def process_data():
     """Обработка вакансий и загрузка в SQLite."""
 
@@ -122,10 +145,11 @@ def process_data():
             record = json.loads(line)
             vacancy = record["vacancy"]
 
-            salary = vacancy.get("salary") or {}
             employer = vacancy.get("employer") or {}
             area = vacancy.get("area") or {}
             experience = vacancy.get("experience") or {}
+
+            salary_data = extract_salary(vacancy)
 
             vacancy_id = vacancy["id"]
             title = vacancy["name"]
@@ -137,10 +161,14 @@ def process_data():
                 "employer": employer.get("name"),
                 "city": area.get("name"),
                 "experience": experience.get("name"),
-                "salary_from": salary.get("from"),
-                "salary_to": salary.get("to"),
-                "currency": salary.get("currency"),
-                "salary_gross": salary.get("gross"),
+
+                "salary_from": salary_data["salary_from"],
+                "salary_to": salary_data["salary_to"],
+                "currency": salary_data["currency"],
+                "salary_gross": salary_data["salary_gross"],
+                "salary_mode": salary_data["salary_mode"],
+                "salary_frequency": salary_data["salary_frequency"],
+
                 "description": clean_html(
                     vacancy.get("description")
                 ),
@@ -189,7 +217,7 @@ def process_data():
         encoding="utf-8-sig",
     )
 
-    with sqlite3.connect(DATABASE_PATH) as connection:
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
 
         vacancies_df.to_sql(
             "vacancies",
@@ -205,10 +233,28 @@ def process_data():
             index=False,
         )
 
+        connection.commit()
+
+    salary_mask = (
+        vacancies_df["salary_from"].notna()
+        | vacancies_df["salary_to"].notna()
+    )
+
+    salary_count = int(salary_mask.sum())
+
+    salary_coverage = round(
+        salary_count / len(vacancies_df) * 100,
+        2,
+    )
+
     print(f"Source: {source_file.name}")
     print(f"Vacancies processed: {len(vacancies_df)}")
     print(f"Skill records: {len(skills_df)}")
     print(f"Unique skills: {skills_df['skill'].nunique()}")
+
+    print(f"Vacancies with salary: {salary_count}")
+    print(f"Salary coverage: {salary_coverage}%")
+
     print(f"Database saved to: {DATABASE_PATH}")
 
     print("\nProfessions:")
@@ -216,6 +262,18 @@ def process_data():
 
     print("\nTop 10 skills:")
     print(skills_df["skill"].value_counts().head(10))
+
+    print("\nSalary currencies:")
+    print(
+        vacancies_df.loc[salary_mask, "currency"]
+        .value_counts(dropna=False)
+    )
+
+    print("\nSalary periods:")
+    print(
+        vacancies_df.loc[salary_mask, "salary_mode"]
+        .value_counts(dropna=False)
+    )
 
 
 if __name__ == "__main__":
