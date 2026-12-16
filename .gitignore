@@ -23,3 +23,7 @@ data/processed/*
 # Operating System
 .DS_Store
 Thumbs.db
+
+# O*NET reference data
+data/reference/onet/*
+!data/reference/onet/.gitkeep
