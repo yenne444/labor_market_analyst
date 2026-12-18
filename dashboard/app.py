@@ -24,6 +24,9 @@ from src.analyzer import (
 )
 
 
+from src.trend_analyzer import load_history, calculate_trends
+
+
 st.set_page_config(
     page_title="Labor Market Analyst",
     layout="wide",
@@ -129,8 +132,8 @@ col2.metric("Уникальные навыки", summary["unique_skills"])
 col3.metric("Работодатели", summary["unique_employers"])
 col4.metric("Сопоставлено с O*NET", f'{summary["mapping_rate"]:.1f}%')
 
-overview, skills_tab, salary_tab, onet_tab, data_tab = st.tabs([
-    "Обзор", "Навыки", "Зарплаты и опыт", "HeadHunter и O*NET", "Данные",
+overview, skills_tab, salary_tab, onet_tab, data_tab, trend_tab = st.tabs([
+    "Обзор", "Навыки", "Зарплаты и опыт", "HeadHunter и O*NET", "Данные", "Тренды",
 ])
 
 
@@ -507,6 +510,133 @@ with data_tab:
         file_name="vacancies_filtered.csv",
         mime="text/csv",
     )
+
+
+
+# 6. Временная динамика
+
+with trend_tab:
+    st.header("Динамика профессиональных требований")
+
+    try:
+        snapshots, history_vacancies, history_skills = load_history()
+    except (FileNotFoundError, OSError) as error:
+        st.info("История пока недоступна. Соберите второй снимок и запустите python -m src.trend_analyzer.")
+    else:
+        # Используем одинаковые фильтры для всех исторических снимков.
+        historical = history_vacancies.copy()
+        if selected_professions:
+            historical = historical[historical["profession"].isin(selected_professions)]
+        if selected_cities:
+            historical = historical[historical["city"].isin(selected_cities)]
+        if selected_experience:
+            historical = historical[historical["experience"].isin(selected_experience)]
+        if exclude_other:
+            historical = historical[historical["profession"] != "Other"]
+
+        coverage, trend, changes = calculate_trends(
+            snapshots, historical, history_skills, limit=top_n,
+        )
+
+        a, b = st.columns(2)
+        a.metric("Дат наблюдения", len(snapshots))
+        b.metric("Наблюдений в выборках", len(historical))
+        st.caption(
+            "Сравниваются отдельные снимки по одному поисковому запросу. "
+            "Одна вакансия может присутствовать в нескольких снимках. Даты указаны в UTC."
+        )
+
+        st.subheader("Сопоставимость и полнота выборок")
+        st.dataframe(
+            coverage,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "snapshot_date": "Дата сбора",
+                "vacancy_count": "Вакансии",
+                "with_skills": "С указанными навыками",
+                "skill_coverage": st.column_config.NumberColumn(
+                    "Полнота данных, %", format="%.2f"
+                ),
+            },
+        )
+
+        if len(snapshots) < 2 or trend.empty:
+            st.info("Недостаточно данных для сравнения.")
+        elif (coverage["vacancy_count"] == 0).any():
+            st.info("В одном из снимков нет вакансий по выбранным фильтрам. Измените фильтры для сравнения.")
+        else:
+            if len(snapshots) == 2:
+                st.caption("Два наблюдения позволяют сравнить снимки, но не установить долгосрочный тренд.")
+            if (coverage["vacancy_count"] < 30).any():
+                st.warning("В одной из выбранных групп меньше 30 вакансий. Изменения носят описательный характер.")
+
+            dates = sorted(snapshots["snapshot_date"].unique())
+
+            fig = px.line(
+                trend,
+                x="snapshot_date",
+                y="demand_pct",
+                color="skill",
+                markers=True,
+                title="Изменение доли вакансий с явно указанным навыком",
+                labels={
+                    "snapshot_date": "Дата сбора (UTC)",
+                    "demand_pct": "Доля вакансий, %",
+                    "skill": "Навык",
+                    "vacancy_count": "Вакансии с навыком",
+                    "total_vacancies": "Всего вакансий",
+                },
+                hover_data=["vacancy_count", "total_vacancies"],
+            )
+            fig.update_xaxes(type="category", categoryorder="array", categoryarray=dates)
+            fig.update_yaxes(rangemode="tozero")
+            st.plotly_chart(fig, width="stretch", key="skill_trends")
+
+            st.subheader(f"Изменения между {dates[0]} и {dates[-1]}")
+            ordered = changes.sort_values(
+                "change_pp", key=lambda values: values.abs(), ascending=False,
+            )
+            fig = px.bar(
+                ordered,
+                x="change_pp",
+                y="skill",
+                orientation="h",
+                color="change_pp",
+                color_continuous_scale=["#dc2626", "#94a3b8", "#0d9488"],
+                color_continuous_midpoint=0,
+                title="Изменение востребованности, процентные пункты",
+                labels={"change_pp": "Изменение, п. п.", "skill": "Навык"},
+            )
+            fig.update_layout(coloraxis_showscale=False, yaxis={"autorange": "reversed"})
+            st.plotly_chart(fig, width="stretch", key="skill_change")
+
+            st.dataframe(
+                ordered,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "skill": "Навык",
+                    "baseline_count": "Вакансии в первом снимке",
+                    "latest_count": "Вакансии в последнем снимке",
+                    "baseline_pct": st.column_config.NumberColumn("Первый снимок, %", format="%.2f"),
+                    "latest_pct": st.column_config.NumberColumn("Последний снимок, %", format="%.2f"),
+                    "change_pp": st.column_config.NumberColumn("Изменение, п. п.", format="%.2f"),
+                },
+            )
+            st.download_button(
+                "Скачать сравнение в CSV",
+                ordered.to_csv(index=False).encode("utf-8-sig"),
+                file_name="trend_comparison.csv",
+                mime="text/csv",
+            )
+
+        st.caption(
+            "Доля рассчитывается от всех вакансий выбранного снимка. Незаполненное "
+            "поле навыков не доказывает отсутствие требований. Различия могут быть "
+            "связаны с составом выборок, обновлением выдачи и полнотой данных."
+        )
+
 
 
 st.markdown("---")
